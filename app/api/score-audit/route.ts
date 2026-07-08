@@ -64,7 +64,28 @@ export async function POST(request: Request) {
     profiling_session_interest: Boolean(body.profiling_session_interest),
   };
 
+  try {
+    return await runScoreAudit(input);
+  } catch (e) {
+    console.error("[score-audit] unexpected failure", e);
+    return NextResponse.json(
+      {
+        error:
+          "Could not reach the database. Please check the connection and try again.",
+        detail: e instanceof Error ? e.message : String(e),
+      },
+      { status: 500 },
+    );
+  }
+}
+
+async function runScoreAudit(input: AuditFormInput) {
   const supabase = createServiceClient();
+
+  // Owner-scoping (Sprint 5): visitors submit anonymously, so audits are
+  // attributed to the single tool owner when OWNER_USER_ID is configured.
+  // This keeps them visible to the owner once owner-scoped RLS is switched on.
+  const ownerId = process.env.OWNER_USER_ID || null;
 
   // 1. Rule-based scoring (deterministic, no external calls)
   const scoring = run_scoring_engine(input);
@@ -73,6 +94,7 @@ export async function POST(request: Request) {
   const { data: audit, error: auditErr } = await supabase
     .from("audits")
     .insert({
+      user_id: ownerId,
       website_url: input.website_url,
       business_type: input.business_type,
       target_audience: input.target_audience,
@@ -98,6 +120,7 @@ export async function POST(request: Request) {
   // 3. Write the score row
   const { error: scoreErr } = await supabase.from("audit_scores").insert({
     audit_id: auditId,
+    user_id: ownerId,
     total_score: scoring.total_score,
     messaging_score: scoring.messaging_score,
     cta_score: scoring.cta_score,
@@ -125,6 +148,7 @@ export async function POST(request: Request) {
     const n = narratives[i];
     return {
       audit_id: auditId,
+      user_id: ownerId,
       gap_rank: g.gap_rank,
       category: g.category,
       gap_label: g.gap_label,
